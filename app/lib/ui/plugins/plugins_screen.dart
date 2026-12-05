@@ -204,7 +204,8 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> {
   Widget _page(BuildContext context, L10n l10n, PluginHost? host) {
     final importHost =
         _tab == PluginsTab.installed &&
-            ref.watch(operatingSystemProvider) == 'android' &&
+            // 越狱 iOS 上沙箱已放开，允许从本地导入 .tgz（原版只放开 android）。
+            (ref.watch(operatingSystemProvider) case final os when os == 'android' || os == 'ios') &&
             (host?.isLocal ?? false) &&
             (host?.canInstall ?? false)
         ? host
