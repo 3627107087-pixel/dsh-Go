@@ -70,34 +70,11 @@ jobs:
           unzip -q "$RUNNER_TEMP/$archive" -x 'flutter/bin/cache/artifacts/engine/android-*/*' -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
 
-      - name: Patch bundle id
-        env:
-          BUNDLE_ID: ${{ inputs.bundle_id }}
+      - name: Use upstream bundle id
         run: |
-          set -e
-          python3 - "$BUNDLE_ID" <<'PYEOF'
-          import re, sys, pathlib
-          bid = sys.argv[1]
-          share = bid + ".share"
-          p = pathlib.Path("app/ios/Runner.xcodeproj/project.pbxproj")
-          t = p.read_text()
-          # 只改主 target 的 ID（第一处 PRODUCT_BUNDLE_IDENTIFIER），share 扩展改第二处
-          seen = {"n": 0}
-          def repl(m):
-              seen["n"] += 1
-              return "PRODUCT_BUNDLE_IDENTIFIER = " + (bid if seen["n"] % 2 == 1 else share) + ";"
-          t = re.sub(r"PRODUCT_BUNDLE_IDENTIFIER = [^;]+;", repl, t)
-          p.write_text(t)
-          for f in ["app/ios/Runner/Runner.entitlements",
-                    "app/ios/ShareExtension/ShareExtension.entitlements"]:
-              q = pathlib.Path(f)
-              if q.exists():
-                  q.write_text(re.sub(r"group\.[A-Za-z0-9._-]+", "group." + bid, q.read_text()))
-          s = pathlib.Path("app/ios/ShareExtension/ShareInbox.swift")
-          if s.exists():
-              s.write_text(re.sub(r'group\.[A-Za-z0-9._-]+', "group." + bid, s.read_text()))
-          print("bundle:", bid, "share:", share)
-          PYEOF
+          # 不改 pbxproj，签名阶段用 CODE_SIGNING_ALLOWED=NO 跳过
+          grep -c "PRODUCT_BUNDLE_IDENTIFIER" app/ios/Runner.xcodeproj/project.pbxproj
+          grep "PRODUCT_BUNDLE_IDENTIFIER" app/ios/Runner.xcodeproj/project.pbxproj | head -4
 
       - name: Resolve dependencies
         run: |
@@ -113,6 +90,9 @@ jobs:
         run: |
           set -e
           cd app
+          export CODE_SIGNING_ALLOWED=NO
+          export CODE_SIGNING_REQUIRED=NO
+          export CODE_SIGN_IDENTITY=""
           flutter build ios --release --no-codesign --build-number="$BUILD_NUMBER"
 
           APP=$(find build/ios/iphoneos -maxdepth 1 -name "*.app" -type d | head -n1)
