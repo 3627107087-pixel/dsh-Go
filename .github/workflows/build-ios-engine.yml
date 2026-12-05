@@ -1,123 +1,134 @@
-name: Build iOS IPA (With local engine)
+name: Build iOS IPA (engine, upstream toolchain)
 
 on:
   workflow_dispatch:
     inputs:
       bundle_id:
-        description: 'Main app Bundle ID suffix (e.g. com.yourname.dshgo)'
+        description: 'Bundle ID'
         required: true
-        default: 'com.example.dshgo.engine'
-      team_id:
-        description: 'Apple Developer Team ID (10 chars); leave empty for no-codesign'
-        required: false
-        default: ''
-      signing_identity:
-        description: 'Signing identity name; leave empty for no-codesign'
-        required: false
-        default: ''
-      provisioning_profile:
-        description: 'Base64 of .mobileprovision; leave empty for no-codesign'
-        required: false
-        default: ''
-      build_name:
-        description: 'App version (e.g. 1.6.1)'
-        required: true
-        default: '1.6.1'
+        default: 'com.example.dshgo'
       build_number:
         description: 'Build number'
         required: true
         default: '1'
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: macos-26
-    timeout-minutes: 120
+    timeout-minutes: 150
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      DSH_IOS_ENGINE_WORK: ${{ github.workspace }}/../engine-work
+      FLUTTER_VERSION: 3.47.7
+      FLUTTER_SHA256: dd9da574c3168460550117eb0e8dd0313ae934fabf64a82a6d557fff5fd1422e
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/app/test/**/goldens/*.png
 
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.50.2'
-          channel: 'stable'
-          architecture: x64
-
-      - name: Select Xcode
+      - name: Show toolchain
         run: |
+          sw_vers
           xcodebuild -version
-          xcode-select -p
+          xcodebuild -showsdks | grep -i iphone
 
-      - name: Install dependencies
+      - name: Install iSH build tools
         run: |
-          brew install llvm lld meson ninja cocoapods || true
-          flutter config --enable-swift-package-manager
-          flutter doctor -v
+          brew install llvm lld
+          python3 -m venv "$RUNNER_TEMP/ish-tools"
+          "$RUNNER_TEMP/ish-tools/bin/pip" install meson==1.7.2 ninja==1.11.1.4
+          echo "$RUNNER_TEMP/ish-tools/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
 
-      - name: Add LLVM/lld to PATH
+      - name: Prepare the engine
         run: |
-          echo "$(brew --prefix llvm)/bin" >> $GITHUB_PATH
-          echo "$(brew --prefix lld)/bin" >> $GITHUB_PATH
-
-      - name: Patch Bundle ID and version
-        env:
-          BUNDLE_ID: ${{ github.event.inputs.bundle_id }}
-          BUILD_NAME: ${{ github.event.inputs.build_name }}
-          BUILD_NUMBER: ${{ github.event.inputs.build_number }}
-        run: |
-          set -e
-          SHARE_BUNDLE_ID="${BUNDLE_ID}.share"
-
-          sed -i '' "s/PRODUCT_BUNDLE_IDENTIFIER = .*/PRODUCT_BUNDLE_IDENTIFIER = ${BUNDLE_ID};/g" app/ios/Runner.xcodeproj/project.pbxproj
-          sed -i '' "s/MARKETING_VERSION = .*/MARKETING_VERSION = ${BUILD_NAME};/g" app/ios/Runner.xcodeproj/project.pbxproj
-          sed -i '' "s/CURRENT_PROJECT_VERSION = .*/CURRENT_PROJECT_VERSION = ${BUILD_NUMBER};/g" app/ios/Runner.xcodeproj/project.pbxproj
-
-          sed -i '' "s/PRODUCT_BUNDLE_IDENTIFIER = \"[^\"]*\"/PRODUCT_BUNDLE_IDENTIFIER = \"${SHARE_BUNDLE_ID}\"/g" app/ios/Runner.xcodeproj/project.pbxproj
-
-          sed -i '' "s/group\.[A-Za-z0-9._-]*/group.${BUNDLE_ID}/g" app/ios/Runner/Runner.entitlements
-          sed -i '' "s/group\.[A-Za-z0-9._-]*/group.${BUNDLE_ID}/g" app/ios/ShareExtension/ShareExtension.entitlements
-          sed -i '' "s/group\.[A-Za-z0-9._-]*/group.${BUNDLE_ID}/g" app/ios/ShareExtension/ShareInbox.swift
-
-          echo "Bundle ID: ${BUNDLE_ID}"
-          echo "ShareExtension ID: ${SHARE_BUNDLE_ID}"
-
-      - name: Prepare engine
-        run: |
-          set -e
+          python3 --version
           bash tooling/ios/prepare-engine.sh
+          ls -la app/ios/Engine
 
-      - name: Resolve packages
+      - name: Compile iSH guest for device and simulator
         run: |
+          for sdk in iphonesimulator iphoneos; do
+            out="app/ios/Engine/build/$sdk/guest"
+            bash tooling/ios/build-guest-addon.sh "$sdk" "$out"
+          done
+
+      - name: Install Flutter
+        run: |
+          archive="flutter_macos_arm64_${FLUTTER_VERSION}-stable.zip"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/$archive"
+          echo "$FLUTTER_SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/$archive" -x 'flutter/bin/cache/artifacts/engine/android-*/*' -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Patch bundle id
+        env:
+          BUNDLE_ID: ${{ inputs.bundle_id }}
+        run: |
+          set -e
+          python3 - "$BUNDLE_ID" <<'PYEOF'
+          import re, sys, pathlib
+          bid = sys.argv[1]
+          share = bid + ".share"
+          p = pathlib.Path("app/ios/Runner.xcodeproj/project.pbxproj")
+          t = p.read_text()
+          # 只改主 target 的 ID（第一处 PRODUCT_BUNDLE_IDENTIFIER），share 扩展改第二处
+          seen = {"n": 0}
+          def repl(m):
+              seen["n"] += 1
+              return "PRODUCT_BUNDLE_IDENTIFIER = " + (bid if seen["n"] % 2 == 1 else share) + ";"
+          t = re.sub(r"PRODUCT_BUNDLE_IDENTIFIER = [^;]+;", repl, t)
+          p.write_text(t)
+          for f in ["app/ios/Runner/Runner.entitlements",
+                    "app/ios/ShareExtension/ShareExtension.entitlements"]:
+              q = pathlib.Path(f)
+              if q.exists():
+                  q.write_text(re.sub(r"group\.[A-Za-z0-9._-]+", "group." + bid, q.read_text()))
+          s = pathlib.Path("app/ios/ShareExtension/ShareInbox.swift")
+          if s.exists():
+              s.write_text(re.sub(r'group\.[A-Za-z0-9._-]+', "group." + bid, s.read_text()))
+          print("bundle:", bid, "share:", share)
+          PYEOF
+
+      - name: Resolve dependencies
+        run: |
+          flutter --version
+          python3 app/tool/l10n_merge.py --no-gen
           cd app
           flutter pub get
+          flutter gen-l10n
 
-      - name: Analyze Dart
-        continue-on-error: true
-        run: |
-          cd app
-          flutter analyze --no-fatal-infos 2>&1 | grep -E "error •" | head -60 || true
-
-      - name: Build unsigned IPA with engine
+      - name: Build unsigned IPA
+        env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
           set -e
           cd app
-          flutter build ios --release --no-codesign --build-name="${{ github.event.inputs.build_name }}" --build-number="${{ github.event.inputs.build_number }}"
+          bash ../tooling/ios/build.sh --release --no-codesign --build-number="$BUILD_NUMBER"
 
-          APP_PATH=$(find build/ios/iphoneos -maxdepth 1 -name "*.app" -type d | head -n1)
-          if [[ -z "$APP_PATH" ]]; then
-            echo "No .app found"
-            exit 1
-          fi
-          mkdir -p build/ios/ipa/Payload
-          cp -R "$APP_PATH" build/ios/ipa/Payload/
-          cd build/ios/ipa
-          zip -r ../../dsh-go-ios-engine.ipa Payload
+          APP=$(find build/ios/iphoneos -maxdepth 1 -name "*.app" -type d | head -n1)
+          echo "app=$APP"
+          test -n "$APP"
+          rm -rf build/ipa && mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          cd build/ipa
+          zip -qry ../../DSH-Go-unsigned.ipa Payload
+          ls -lh ../../DSH-Go-unsigned.ipa
 
-      - name: Upload IPA artifact
+      - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: dsh-go-ios-engine-ipa
-          path: app/build/dsh-go-ios-engine.ipa
+          name: DSH-Go-unsigned-ipa
+          path: app/build/DSH-Go-unsigned.ipa
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
