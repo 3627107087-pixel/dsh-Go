@@ -39,7 +39,7 @@ dependencies:
   # gen-l10n output (lib/l10n/gen) imports it; version pinned by flutter_localizations.
   intl: any
   # The time the refresh-rate idle check reads; widget tests fake it.
-  clock: ^1.1.3
+  clock: any
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
