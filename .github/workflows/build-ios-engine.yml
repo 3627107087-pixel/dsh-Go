@@ -121,14 +121,16 @@ jobs:
           rm -rf build/ipa && mkdir -p build/ipa/Payload
           cp -R "$APP" build/ipa/Payload/
           cd build/ipa
-          zip -qry ../../DSH-Go-unsigned.ipa Payload
-          ls -lh ../../DSH-Go-unsigned.ipa
+          zip -qry "$PWD/../../DSH-Go-unsigned.ipa" Payload
+          ls -lh "$PWD/../../DSH-Go-unsigned.ipa"
+          find "$GITHUB_WORKSPACE" -maxdepth 4 -name 'DSH-Go-unsigned.ipa' -exec ls -lh {} \;
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: DSH-Go-unsigned-ipa
-          path: app/build/DSH-Go-unsigned.ipa
+          path: |
+            **/DSH-Go-unsigned.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
