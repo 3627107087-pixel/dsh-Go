@@ -1,1 +1,113 @@
+name: Build iOS IPA (Remote-only, no engine)
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: 'Main app Bundle ID suffix (e.g. com.yourname.dshgo)'
+        required: true
+        default: 'com.example.dshgo.remote'
+      team_id:
+        description: 'Apple Developer Team ID (10 chars); leave empty for no-codesign'
+        required: false
+        default: ''
+      signing_identity:
+        description: 'Signing identity name; leave empty for no-codesign'
+        required: false
+        default: ''
+      provisioning_profile:
+        description: 'Base64 of .mobileprovision; leave empty for no-codesign'
+        required: false
+        default: ''
+      build_name:
+        description: 'App version (e.g. 1.6.1)'
+        required: true
+        default: '1.6.1'
+      build_number:
+        description: 'Build number'
+        required: true
+        default: '1'
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: 'stable'
+          architecture: x64
+
+      - name: Install dependencies
+        run: |
+          brew install cocoapods || true
+          flutter config --enable-swift-package-manager
+          flutter doctor -v
+
+      - name: Patch Bundle ID and version
+        env:
+          BUNDLE_ID: ${{ github.event.inputs.bundle_id }}
+          BUILD_NAME: ${{ github.event.inputs.build_name }}
+          BUILD_NUMBER: ${{ github.event.inputs.build_number }}
+        run: |
+          set -e
+          # Derive ShareExtension bundle ID (must start with main bundle ID)
+          SHARE_BUNDLE_ID="${BUNDLE_ID}.share"
+
+          # Update main target Bundle ID and version
+          sed -i '' "s/PRODUCT_BUNDLE_IDENTIFIER = .*/PRODUCT_BUNDLE_IDENTIFIER = ${BUNDLE_ID};/g" app/ios/Runner.xcodeproj/project.pbxproj
+          sed -i '' "s/MARKETING_VERSION = .*/MARKETING_VERSION = ${BUILD_NAME};/g" app/ios/Runner.xcodeproj/project.pbxproj
+          sed -i '' "s/CURRENT_PROJECT_VERSION = .*/CURRENT_PROJECT_VERSION = ${BUILD_NUMBER};/g" app/ios/Runner.xcodeproj/project.pbxproj
+
+          # Update ShareExtension target Bundle ID
+          sed -i '' "s/PRODUCT_BUNDLE_IDENTIFIER = \"[^\"]*\"/PRODUCT_BUNDLE_IDENTIFIER = \"${SHARE_BUNDLE_ID}\"/g" app/ios/Runner.xcodeproj/project.pbxproj
+
+          # Update entitlements App Group references
+          # Replace group identifier in entitlements (assumes format group.<something>)
+          sed -i '' "s/group\.[A-Za-z0-9._-]*/group.${BUNDLE_ID}/g" app/ios/Runner/Runner.entitlements
+          sed -i '' "s/group\.[A-Za-z0-9._-]*/group.${BUNDLE_ID}/g" app/ios/ShareExtension/ShareExtension.entitlements
+
+          # Update ShareInbox.swift group string
+          sed -i '' "s/group\.[A-Za-z0-9._-]*/group.${BUNDLE_ID}/g" app/ios/ShareExtension/ShareInbox.swift
+
+          echo "Bundle ID: ${BUNDLE_ID}"
+          echo "ShareExtension ID: ${SHARE_BUNDLE_ID}"
+
+      - name: Resolve packages
+        run: |
+          cd app
+          flutter pub get
+
+      - name: Build unsigned IPA
+        env:
+          BUNDLE_ID: ${{ github.event.inputs.bundle_id }}
+        run: |
+          set -e
+          cd app
+          flutter build ios --release --no-codesign --build-name="${{ github.event.inputs.build_name }}" --build-number="${{ github.event.inputs.build_number }}"
+
+          # Package .app into Payload/*.app and zip as .ipa
+          APP_PATH=$(find build/ios/iphoneos -maxdepth 1 -name "*.app" -type d | head -n1)
+          if [[ -z "$APP_PATH" ]]; then
+            echo "No .app found"
+            exit 1
+          fi
+          mkdir -p build/ios/ipa/Payload
+          cp -R "$APP_PATH" build/ios/ipa/Payload/
+          cd build/ios/ipa
+          zip -r ../../dsh-go-ios-remote.ipa Payload
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-go-ios-remote-ipa
+          path: app/build/dsh-go-ios-remote.ipa
+          if-no-files-found: error
 
