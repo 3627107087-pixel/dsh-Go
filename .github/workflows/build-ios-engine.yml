@@ -93,6 +93,12 @@ jobs:
           cd app
           flutter pub get
 
+      - name: Analyze Dart
+        continue-on-error: true
+        run: |
+          cd app
+          flutter analyze --no-fatal-infos 2>&1 | grep -E "error •" | head -60 || true
+
       - name: Build unsigned IPA with engine
         run: |
           set -e
