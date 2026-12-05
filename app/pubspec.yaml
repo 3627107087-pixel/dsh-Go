@@ -67,7 +67,8 @@ dependencies:
   # dartssh2 4.1.0 with post-auth SSH compression; provenance is in the package.
   dartssh2:
     path: ../packages/dartssh2
-    connectivity_plus: ^6.1.0
+  connectivity_plus: ^6.1.0
+  image_picker: ^1.2.4
   image_picker: ^1.2.4
   file_picker: ^13.1.0
   crypto: ^3.0.7
