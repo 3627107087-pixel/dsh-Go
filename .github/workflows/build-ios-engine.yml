@@ -113,7 +113,7 @@ jobs:
         run: |
           set -e
           cd app
-          bash ../tooling/ios/build.sh --release --no-codesign --build-number="$BUILD_NUMBER"
+          flutter build ios --release --no-codesign --build-number="$BUILD_NUMBER"
 
           APP=$(find build/ios/iphoneos -maxdepth 1 -name "*.app" -type d | head -n1)
           echo "app=$APP"
